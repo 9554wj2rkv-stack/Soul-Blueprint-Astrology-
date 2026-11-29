@@ -1261,6 +1261,49 @@
     .rd-isec { margin: 0.5rem 0; }
     .rd-ititle { font-size: 0.82rem; font-weight: 700; color: #6b5e44; margin-bottom: 0.2rem; }
     .rd-id { font-size: 0.72rem; color: #a99f8c; }
+
+    /* ── Mini Chart — client-facing A4 print preview ───────────────────────── */
+    .sba-mini-btn { font-weight: 600; }
+    #sbaMiniChart { position: fixed; inset: 0; z-index: 9000; background: #f4f1ea; overflow: auto; }
+    .mc-toolbar { position: sticky; top: 0; display: flex; gap: 0.6rem; align-items: center; justify-content: flex-end;
+      padding: 0.6rem 0.8rem; background: #fffdf8; border-bottom: 1px solid #ded7cb; }
+    .mc-toolbar .mc-title { margin-right: auto; font-family: Georgia, serif; font-size: 1.05rem; color: #2c2820; }
+    .mc-btn { font-family: inherit; font-size: 0.95rem; min-height: 44px; padding: 0.45rem 1rem; border-radius: 999px;
+      border: 1px solid #c9b896; background: #f3efe7; color: #4a4336; cursor: pointer; }
+    .mc-btn.primary { background: #3a3530; border-color: #3a3530; color: #fdfbf6; }
+    .mc-page { background: #fff; width: 210mm; min-height: 297mm; margin: 1rem auto; padding: 14mm;
+      box-sizing: border-box; box-shadow: 0 2px 14px rgba(0,0,0,0.12); color: #1f1c17; }
+    .mc-h1 { font-family: Georgia, serif; font-size: 20pt; margin: 0 0 2mm; color: #1f1c17; }
+    .mc-name { font-family: Georgia, serif; font-size: 16pt; margin: 0 0 1mm; }
+    .mc-birth { font-size: 10.5pt; color: #4a4336; margin: 0 0 5mm; }
+    .mc-wheel { width: 100%; max-width: 155mm; margin: 0 auto 4mm; display: block; }
+    .mc-wheel svg { width: 100%; height: auto; display: block; }
+    .mc-ringnote { font-size: 9pt; color: #5a4e3c; text-align: center; margin: 0 0 5mm; font-style: italic; }
+    .mc-key { border-top: 1px solid #ded7cb; padding-top: 4mm; }
+    .mc-key-row { display: flex; gap: 3mm; align-items: baseline; font-size: 11.5pt; margin-bottom: 2.5mm; }
+    .mc-key-row .mc-k-body { font-weight: 700; min-width: 20mm; }
+    .mc-key-row .mc-k-theme { color: #4a4336; font-size: 10.5pt; }
+    .mc-group { margin-bottom: 6mm; }
+    .mc-group h3 { font-family: Georgia, serif; font-size: 12.5pt; margin: 0 0 2mm; color: #2c2820;
+      border-bottom: 1px solid #ded7cb; padding-bottom: 1mm; }
+    table.mc-table { width: 100%; border-collapse: collapse; font-size: 9.5pt; table-layout: fixed; }
+    table.mc-table th { text-align: left; font-size: 8.5pt; text-transform: uppercase; letter-spacing: 0.03em;
+      color: #6b5e44; border-bottom: 1px solid #c9b896; padding: 1.2mm 1.5mm; }
+    table.mc-table td { padding: 1.2mm 1.5mm; border-bottom: 1px solid #eee7d8; vertical-align: top; word-break: break-word; }
+    table.mc-table col.c-name { width: 26%; } table.mc-table col.c-con { width: 24%; }
+    table.mc-table col.c-house { width: 14%; } table.mc-table col.c-lon { width: 21%; }
+    table.mc-table col.c-mot { width: 15%; }
+    .mc-foot { font-size: 8.5pt; color: #6b5e44; margin-top: 4mm; }
+
+    @page { size: A4 portrait; margin: 14mm; }
+    @media print {
+      body > *:not(#sbaMiniChart) { display: none !important; }
+      #sbaMiniChart { position: static !important; inset: auto !important; background: #fff !important; overflow: visible !important; }
+      .mc-toolbar { display: none !important; }
+      .mc-page { width: auto; min-height: 0; margin: 0; padding: 0; box-shadow: none; page-break-after: always; }
+      .mc-page:last-child { page-break-after: auto; }
+      .mc-group, .mc-key, table.mc-table tr { page-break-inside: avoid; }
+    }
     .interp-group-head {
       font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em;
       color: #aaa; margin: 0.85rem 0.4rem 0.2rem;
@@ -10181,6 +10224,213 @@
 
     window.SBACalendarUI = { open: open };
   })();
+  </script>
+
+  <script>
+    /* ═══════════════════════════════════════════════════════════════════════
+       SBA MINI CHART — client-facing A4 print/PDF preview
+       · Fully self-contained (own helpers; depends on nothing but the DOM), so it
+         cannot be broken by, or break, any other script block.
+       · Works for LIVE results and for PREVIOUSLY SAVED / IMPORTED readings,
+         because it reads the wheel and the placement tables out of whatever
+         reading is currently displayed — never from a recalculation.
+       · The placement table is read from the reading's own tables, so rotating
+         the outer ring can never alter it.
+       · Entry House is deliberately NOT exported: for births before the first
+         New Moon after the March equinox (e.g. 28 Feb 1972) the displayed SBA
+         year starts after the birth, so the Entry House figure is unreliable
+         until that methodology is settled. Nothing wrong is printed for a client.
+       ═══════════════════════════════════════════════════════════════════════ */
+    (function () {
+      "use strict";
+      var MAP = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+      function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return MAP[c]; }); }
+      function qa(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+      function txt(el) { return el ? (el.textContent || "").trim() : ""; }
+      function dash(v) { return v && v !== "—" && !/not available/i.test(v) ? v : "—"; }
+
+      // ── Attach a "Mini Chart" button beside every rendered wheel ────────────
+      function ensureButton(scope) {
+        qa(".sba-ring-controls", scope || document).forEach(function (ctr) {
+          if (ctr.querySelector('[data-act="sba-mini-chart"]')) return;
+          var b = document.createElement("button");
+          b.type = "button";
+          b.className = "sba-ring-btn sba-mini-btn";
+          b.setAttribute("data-act", "sba-mini-chart");
+          b.textContent = "Mini Chart";
+          ctr.appendChild(b);
+        });
+      }
+
+      // Smallest ancestor holding BOTH the wheel and the placement tables — the
+      // displayed reading (live #resultsSection or an injected saved snapshot).
+      function readingRoot(el) {
+        var n = el;
+        while (n && n !== document.body) {
+          if (n.querySelector && n.querySelector("svg") && n.querySelector("table")) return n;
+          n = n.parentElement;
+        }
+        return document.body;
+      }
+
+      // ── Read the client's data out of the displayed reading ─────────────────
+      function clientInfo(root) {
+        var name = txt(root.querySelector(".client-name-display"));
+        var birth = txt(root.querySelector(".birth-display"));
+        if (!name) {                                  // core-profile / older layouts
+          var h = root.querySelector(".results-header h2, .core-profile h2");
+          var line = h && h.nextElementSibling ? txt(h.nextElementSibling) : "";
+          if (line.indexOf(" · ") !== -1) { name = line.split(" · ")[0]; birth = line.slice(name.length + 3); }
+          else if (!birth) birth = line;
+        }
+        birth = birth.replace(/\s*·\s*UTC:.*$/i, "").trim();   // keep it client-facing
+        return { name: name || "—", birth: birth || "—" };
+      }
+
+      // House number → house theme, from the reading's own house-reference table.
+      function houseThemes(root) {
+        var map = {};
+        qa("table", root).forEach(function (t) {
+          var hs = qa("thead th", t).map(function (x) { return txt(x).toLowerCase(); });
+          if (hs[0] !== "house") return;
+          var ti = hs.indexOf("theme"); if (ti === -1) return;
+          qa("tbody tr", t).forEach(function (tr) {
+            var td = qa("td", tr);
+            if (td.length > ti) map[txt(td[0])] = txt(td[ti]);
+          });
+        });
+        return map;
+      }
+
+      // Every body / angle / additional point, straight from the reading's tables.
+      function placements(root) {
+        var groups = [];
+        qa("table", root).forEach(function (t) {
+          var ths = qa("thead th", t);
+          if (ths.length < 3) return;
+          var hs = ths.map(function (x) { return txt(x).toLowerCase(); });
+          var kind = hs[0];
+          if (["body", "angle", "point"].indexOf(kind) === -1) return;
+          var label = kind === "body" ? "Bodies" : kind === "angle" ? "Angles" : "Additional Points";
+          function find(re) { for (var i = 0; i < hs.length; i++) if (re.test(hs[i])) return i; return -1; }
+          var iCon = find(/constellation|sign/), iHouse = find(/sba house/),
+              iLon = find(/ecliptic/), iMot = find(/motion/);
+          var rows = [];
+          qa("tbody tr", t).forEach(function (tr) {
+            var td = qa("td", tr); if (!td.length) return;
+            function c(i) { return i >= 0 && td[i] ? txt(td[i]) : ""; }
+            rows.push({ name: c(0), con: dash(c(iCon)), house: dash(c(iHouse)), lon: dash(c(iLon)), motion: dash(c(iMot)) });
+          });
+          if (rows.length) groups.push({ label: label, rows: rows });
+        });
+        return groups;
+      }
+
+      function findRow(groups, name) {
+        for (var g = 0; g < groups.length; g++)
+          for (var r = 0; r < groups[g].rows.length; r++)
+            if (groups[g].rows[r].name.toLowerCase() === name) return groups[g].rows[r];
+        return null;
+      }
+
+      // Clone the wheel exactly as displayed (ring rotation + visibility included).
+      function wheelClone(root) {
+        var ring = root.querySelector(".sba-outer-ring");
+        var svg = ring ? ring.closest("svg") : root.querySelector("svg");
+        if (!svg) return { html: "", ringVisible: false };
+        var clone = svg.cloneNode(true);
+        clone.removeAttribute("width"); clone.removeAttribute("height");
+        clone.removeAttribute("style");
+        clone.setAttribute("preserveAspectRatio", "xMidYMid meet");
+        var cRing = clone.querySelector(".sba-outer-ring");
+        var visible = !!cRing && cRing.style.display !== "none";
+        if (cRing) { cRing.style.cursor = "default"; cRing.style.touchAction = "auto"; }
+        return { html: clone.outerHTML, ringVisible: visible };
+      }
+
+      // ── Build the two A4 pages ─────────────────────────────────────────────
+      function build(root) {
+        var info = clientInfo(root), themes = houseThemes(root),
+            groups = placements(root), wheel = wheelClone(root);
+        function keyRow(label, name) {
+          var r = findRow(groups, name);
+          if (!r) return "";
+          var theme = (r.house !== "—" && themes[r.house]) ? themes[r.house] : "";
+          return '<div class="mc-key-row"><span class="mc-k-body">' + esc(label) + '</span>' +
+            '<span>' + esc(r.con) + ' · House ' + esc(r.house) + '</span>' +
+            (theme ? '<span class="mc-k-theme">' + esc(theme) + '</span>' : '') + '</div>';
+        }
+        var page1 = '<section class="mc-page"><h1 class="mc-h1">Your SBA Wheel</h1>' +
+          '<div class="mc-name">' + esc(info.name) + '</div>' +
+          '<div class="mc-birth">' + esc(info.birth) + '</div>' +
+          '<div class="mc-wheel">' + wheel.html + '</div>' +
+          (wheel.ringVisible
+            ? '<p class="mc-ringnote">The outer ring is shown as a comparison ring — a visual overlay only. It does not change any placement.</p>'
+            : '') +
+          '<div class="mc-key">' + keyRow("Moon", "moon") + keyRow("Sun", "sun") + '</div></section>';
+
+        var anyMissing = false;
+        var tables = groups.map(function (g) {
+          var body = g.rows.map(function (r) {
+            if (r.house === "—" || r.lon === "—") anyMissing = true;
+            return '<tr><td>' + esc(r.name) + '</td><td>' + esc(r.con) + '</td><td>' + esc(r.house) +
+              '</td><td>' + esc(r.lon) + '</td><td>' + esc(r.motion) + '</td></tr>';
+          }).join("");
+          return '<div class="mc-group"><h3>' + esc(g.label) + '</h3>' +
+            '<table class="mc-table"><colgroup><col class="c-name"><col class="c-con"><col class="c-house"><col class="c-lon"><col class="c-mot"></colgroup>' +
+            '<thead><tr><th>Name</th><th>Constellation</th><th>SBA House</th><th>Ecliptic Longitude</th><th>Motion</th></tr></thead>' +
+            '<tbody>' + body + '</tbody></table></div>';
+        }).join("");
+
+        var page2 = '<section class="mc-page"><h1 class="mc-h1">Your Placements</h1>' +
+          '<div class="mc-birth">' + esc(info.name) + '</div>' + tables +
+          '<p class="mc-foot">All 13 SBA houses and constellations are used, including Ophiuchus. ' +
+          'Constellations are the actual sky positions and may include constellations outside the 13 SBA signs.' +
+          (anyMissing ? ' Values shown as “—” are not available for this birth information.' : '') + '</p></section>';
+
+        return page1 + page2;
+      }
+
+      function open(root) {
+        var host = document.getElementById("sbaMiniChart");
+        if (!host) {
+          host = document.createElement("div");
+          host.id = "sbaMiniChart";
+          document.body.appendChild(host);
+        }
+        host.innerHTML = '<div class="mc-toolbar"><span class="mc-title">Mini Chart — client preview</span>' +
+          '<button type="button" class="mc-btn" data-mc="close">Close</button>' +
+          '<button type="button" class="mc-btn primary" data-mc="print">Print / Save PDF</button></div>' +
+          build(root);
+        host.hidden = false;
+        document.body.style.overflow = "hidden";
+        host.scrollTop = 0;
+      }
+      function close() {
+        var host = document.getElementById("sbaMiniChart");
+        if (host) { host.hidden = true; host.innerHTML = ""; }
+        document.body.style.overflow = "";
+      }
+
+      document.addEventListener("click", function (e) {
+        var open1 = e.target.closest && e.target.closest('[data-act="sba-mini-chart"]');
+        if (open1) { e.preventDefault(); open(readingRoot(open1)); return; }
+        var act = e.target.closest && e.target.closest("[data-mc]");
+        if (!act) return;
+        if (act.getAttribute("data-mc") === "close") { close(); }
+        else if (act.getAttribute("data-mc") === "print") { window.print(); }
+      });
+
+      // Attach the button to any wheel that appears later (live render, a saved
+      // snapshot being injected, an imported reading) without touching other code.
+      var pending = null;
+      function schedule() { if (pending) return; pending = setTimeout(function () { pending = null; try { ensureButton(document); } catch (e) {} }, 80); }
+      if (window.MutationObserver) new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", schedule);
+      else schedule();
+
+      window.SBAMiniChart = { ensureButton: ensureButton, open: open, close: close };
+    })();
   </script>
 
   <script>
