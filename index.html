@@ -1264,15 +1264,29 @@
 
     /* ── Mini Chart — client-facing A4 print preview ───────────────────────── */
     .sba-mini-btn { font-weight: 600; }
-    #sbaMiniChart { position: fixed; inset: 0; z-index: 9000; background: #f4f1ea; overflow: auto; }
+    #sbaMiniChart { position: fixed; inset: 0; z-index: 9000; background: #f4f1ea; overflow-y: auto; overflow-x: hidden;
+      -webkit-overflow-scrolling: touch; }
     .mc-toolbar { position: sticky; top: 0; display: flex; gap: 0.6rem; align-items: center; justify-content: flex-end;
       padding: 0.6rem 0.8rem; background: #fffdf8; border-bottom: 1px solid #ded7cb; }
     .mc-toolbar .mc-title { margin-right: auto; font-family: Georgia, serif; font-size: 1.05rem; color: #2c2820; }
     .mc-btn { font-family: inherit; font-size: 0.95rem; min-height: 44px; padding: 0.45rem 1rem; border-radius: 999px;
       border: 1px solid #c9b896; background: #f3efe7; color: #4a4336; cursor: pointer; }
     .mc-btn.primary { background: #3a3530; border-color: #3a3530; color: #fdfbf6; }
-    .mc-page { background: #fff; width: 210mm; min-height: 297mm; margin: 1rem auto; padding: 14mm;
-      box-sizing: border-box; box-shadow: 0 2px 14px rgba(0,0,0,0.12); color: #1f1c17; }
+    /* On screen the page is FLUID so it always fits the phone width; the fixed A4
+       geometry applies only to print (and the PDF is generated at A4 separately). */
+    .mc-page { background: #fff; width: 100%; max-width: 210mm; margin: 1rem auto; padding: 14mm;
+      box-sizing: border-box; box-shadow: 0 2px 14px rgba(0,0,0,0.12); color: #1f1c17; overflow-wrap: break-word; }
+    .mc-status { font-size: 0.85rem; color: #5a4e3c; }
+    @media (max-width: 680px) {
+      .mc-page { padding: 5mm; margin: 0.5rem auto; }
+      .mc-h1 { font-size: 16pt; } .mc-name { font-size: 13.5pt; } .mc-birth { font-size: 9.5pt; }
+      table.mc-table { font-size: 8pt; } table.mc-table th { font-size: 7.5pt; }
+      table.mc-table th, table.mc-table td { padding: 1mm 0.8mm; }
+      .mc-key-row { font-size: 10.5pt; flex-wrap: wrap; gap: 1.5mm; }
+      .mc-toolbar { flex-wrap: wrap; gap: 0.4rem; }
+      .mc-toolbar .mc-title { width: 100%; margin-right: 0; font-size: 0.95rem; }
+      .mc-btn { font-size: 0.9rem; padding: 0.4rem 0.8rem; }
+    }
     .mc-h1 { font-family: Georgia, serif; font-size: 20pt; margin: 0 0 2mm; color: #1f1c17; }
     .mc-name { font-family: Georgia, serif; font-size: 16pt; margin: 0 0 1mm; }
     .mc-birth { font-size: 10.5pt; color: #4a4336; margin: 0 0 5mm; }
@@ -1286,7 +1300,11 @@
     .mc-group { margin-bottom: 6mm; }
     .mc-group h3 { font-family: Georgia, serif; font-size: 12.5pt; margin: 0 0 2mm; color: #2c2820;
       border-bottom: 1px solid #ded7cb; padding-bottom: 1mm; }
-    table.mc-table { width: 100%; border-collapse: collapse; font-size: 9.5pt; table-layout: fixed; }
+    /* min-width:0 overrides the app's small-screen `table { min-width:460px }`,
+       which would otherwise push this table past the right edge of the phone. */
+    table.mc-table { width: 100%; max-width: 100%; min-width: 0; border-collapse: collapse;
+      font-size: 9.5pt; table-layout: fixed; }
+    #sbaMiniChart .table-container { overflow: visible; }
     table.mc-table th { text-align: left; font-size: 8.5pt; text-transform: uppercase; letter-spacing: 0.03em;
       color: #6b5e44; border-bottom: 1px solid #c9b896; padding: 1.2mm 1.5mm; }
     table.mc-table td { padding: 1.2mm 1.5mm; border-bottom: 1px solid #eee7d8; vertical-align: top; word-break: break-word; }
@@ -10323,6 +10341,9 @@
           });
           if (rows.length) groups.push({ label: label, rows: rows });
         });
+        // Bodies lead in a client-facing document (the results DOM lists them last).
+        var ORDER = { "Bodies": 0, "Angles": 1, "Additional Points": 2 };
+        groups.sort(function (a, b) { return (ORDER[a.label] ?? 9) - (ORDER[b.label] ?? 9); });
         return groups;
       }
 
@@ -10399,9 +10420,12 @@
           document.body.appendChild(host);
         }
         host.innerHTML = '<div class="mc-toolbar"><span class="mc-title">Mini Chart — client preview</span>' +
+          '<span class="mc-status" data-mc-status></span>' +
           '<button type="button" class="mc-btn" data-mc="close">Close</button>' +
-          '<button type="button" class="mc-btn primary" data-mc="print">Print / Save PDF</button></div>' +
+          '<button type="button" class="mc-btn" data-mc="print">Print</button>' +
+          '<button type="button" class="mc-btn primary" data-mc="pdf">Save PDF</button></div>' +
           build(root);
+        host.__root = root;
         host.hidden = false;
         document.body.style.overflow = "hidden";
         host.scrollTop = 0;
@@ -10412,13 +10436,211 @@
         document.body.style.overflow = "";
       }
 
+      // ── PDF export ─────────────────────────────────────────────────────────
+      var JSPDF_URL = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";
+      var jspdfPromise = null;
+      function loadJsPDF() {
+        if (window.jspdf && window.jspdf.jsPDF) return Promise.resolve(window.jspdf.jsPDF);
+        if (jspdfPromise) return jspdfPromise;
+        jspdfPromise = new Promise(function (res, rej) {
+          var s = document.createElement("script");
+          s.src = JSPDF_URL;
+          s.onload = function () {
+            if (window.jspdf && window.jspdf.jsPDF) res(window.jspdf.jsPDF);
+            else rej(new Error("jsPDF did not initialise"));
+          };
+          s.onerror = function () { rej(new Error("Could not load the PDF library (no connection?)")); };
+          document.head.appendChild(s);
+        });
+        return jspdfPromise;
+      }
+
+      // The wheel's colours come from document CSS, which is lost once the SVG is
+      // serialised on its own — so copy the computed presentation styles inline first.
+      var SVG_PROPS = ["fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
+        "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "opacity", "display", "visibility",
+        "font-family", "font-size", "font-weight", "font-style", "text-anchor", "dominant-baseline", "letter-spacing"];
+      function inlineStyles(srcEl, dstEl) {
+        var cs = window.getComputedStyle(srcEl);
+        var decl = "";
+        for (var i = 0; i < SVG_PROPS.length; i++) {
+          var v = cs.getPropertyValue(SVG_PROPS[i]);
+          if (v) decl += SVG_PROPS[i] + ":" + v + ";";
+        }
+        var keep = dstEl.getAttribute("style") || "";
+        dstEl.setAttribute("style", decl + keep);          // keep inline (rotation/display) last
+        var s = srcEl.children, d = dstEl.children;
+        for (var j = 0; j < s.length && j < d.length; j++) inlineStyles(s[j], d[j]);
+      }
+
+      // Rasterise the wheel exactly as displayed (ring rotation + visibility included).
+      function wheelPng(root, scale) {
+        return new Promise(function (res, rej) {
+          var ring = root.querySelector(".sba-outer-ring");
+          var src = ring ? ring.closest("svg") : root.querySelector("svg");
+          if (!src) { res(null); return; }
+          var clone = src.cloneNode(true);
+          inlineStyles(src, clone);
+          var vb = (src.getAttribute("viewBox") || "0 0 652 652").split(/[\s,]+/).map(Number);
+          var vw = vb[2] || 652, vh = vb[3] || 652;
+          clone.setAttribute("width", vw); clone.setAttribute("height", vh);
+          clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+          var xml = new XMLSerializer().serializeToString(clone);
+          var url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+          var img = new Image();
+          img.onload = function () {
+            var k = scale || 3;
+            var c = document.createElement("canvas");
+            c.width = Math.round(vw * k); c.height = Math.round(vh * k);
+            var g = c.getContext("2d");
+            g.fillStyle = "#ffffff"; g.fillRect(0, 0, c.width, c.height);
+            g.drawImage(img, 0, 0, c.width, c.height);
+            try { res({ data: c.toDataURL("image/png"), w: vw, h: vh }); }
+            catch (err) { rej(err); }
+          };
+          img.onerror = function () { rej(new Error("Could not render the wheel image")); };
+          img.src = url;
+        });
+      }
+
+      function safeFile(name, birth) {
+        var d = (birth || "").match(/\d{4}/);
+        var base = "SBA Chart - " + (name || "Client") + (d ? " " + d[0] : "");
+        return base.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "").replace(/\s+/g, " ").trim().slice(0, 90) + ".pdf";
+      }
+
+      // Build the PDF from the CHART DATA + the wheel — never from the visible
+      // viewport — so every row and column is included regardless of what is on screen.
+      function makePdf(root) {
+        return loadJsPDF().then(function (JsPDF) {
+          return wheelPng(root, 3).then(function (png) {
+            var info = clientInfo(root), themes = houseThemes(root), groups = placements(root);
+            var ringVisible = (function () { var r = root.querySelector(".sba-outer-ring"); return !!r && r.style.display !== "none"; })();
+            var doc = new JsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
+            var M = 14, PW = 210, PH = 297, CW = PW - M * 2, y = M;
+
+            doc.setFont("times", "bold"); doc.setFontSize(20);
+            doc.text("Your SBA Wheel", M, y + 6); y += 12;
+            doc.setFont("times", "normal"); doc.setFontSize(15);
+            doc.text(String(info.name), M, y); y += 6;
+            doc.setFont("helvetica", "normal"); doc.setFontSize(10);
+            doc.splitTextToSize(String(info.birth), CW).forEach(function (ln) { doc.text(ln, M, y); y += 4.6; });
+            y += 3;
+
+            if (png) {
+              var wmm = Math.min(150, CW), hmm = wmm * (png.h / png.w);
+              doc.addImage(png.data, "PNG", (PW - wmm) / 2, y, wmm, hmm);
+              y += hmm + 4;
+            }
+            if (ringVisible) {
+              doc.setFont("helvetica", "italic"); doc.setFontSize(8.5);
+              doc.splitTextToSize("The outer ring is shown as a comparison ring - a visual overlay only. It does not change any placement.", CW)
+                .forEach(function (ln) { doc.text(ln, PW / 2, y, { align: "center" }); y += 3.8; });
+              y += 2;
+            }
+            doc.setDrawColor(200, 190, 170); doc.line(M, y, PW - M, y); y += 6;
+            ["moon", "sun"].forEach(function (nm) {
+              var r = findRow(groups, nm); if (!r) return;
+              var theme = (r.house !== "—" && themes[r.house]) ? themes[r.house] : "";
+              doc.setFont("helvetica", "bold"); doc.setFontSize(11.5);
+              doc.text(nm.charAt(0).toUpperCase() + nm.slice(1), M, y);
+              doc.setFont("helvetica", "normal");
+              doc.text(r.con + "  ·  House " + r.house, M + 22, y);
+              if (theme) { doc.setFontSize(9.5); doc.setTextColor(90, 78, 60); doc.text(theme, M + 22, y + 4.4); doc.setTextColor(0, 0, 0); }
+              y += theme ? 10 : 6.5;
+            });
+
+            // ── Placements (auto-paginated so nothing is cut off) ──
+            doc.addPage(); y = M;
+            doc.setFont("times", "bold"); doc.setFontSize(20);
+            doc.text("Your Placements", M, y + 6); y += 12;
+            doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.text(String(info.name), M, y); y += 7;
+            var COL = [0, 46, 90, 114, 152], HEAD = ["Name", "Constellation", "SBA House", "Ecliptic Longitude", "Motion"];
+            var WID = [44, 42, 22, 36, 28];
+            function headerRow() {
+              doc.setFont("helvetica", "bold"); doc.setFontSize(8);
+              doc.setTextColor(107, 94, 68);
+              HEAD.forEach(function (h, i) { doc.text(h.toUpperCase(), M + COL[i], y); });
+              doc.setTextColor(0, 0, 0);
+              y += 1.6; doc.setDrawColor(201, 184, 150); doc.line(M, y, PW - M, y); y += 3.6;
+            }
+            function room(mm) { if (y + mm > PH - M) { doc.addPage(); y = M; return true; } return false; }
+            var anyMissing = false;
+            groups.forEach(function (g) {
+              room(18);
+              doc.setFont("times", "bold"); doc.setFontSize(12.5); doc.text(g.label, M, y); y += 2;
+              doc.setDrawColor(222, 215, 203); doc.line(M, y, PW - M, y); y += 4.4;
+              headerRow();
+              doc.setFont("helvetica", "normal"); doc.setFontSize(9);
+              g.rows.forEach(function (r) {
+                if (r.house === "—" || r.lon === "—") anyMissing = true;
+                var cells = [r.name, r.con, r.house, r.lon, r.motion];
+                var lines = cells.map(function (c, i) { return doc.splitTextToSize(String(c || "—"), WID[i]); });
+                var hgt = Math.max.apply(null, lines.map(function (l) { return l.length; })) * 4 + 1.4;
+                if (room(hgt + 2)) { headerRow(); doc.setFont("helvetica", "normal"); doc.setFontSize(9); }
+                lines.forEach(function (l, i) { l.forEach(function (ln, k) { doc.text(ln, M + COL[i], y + k * 4); }); });
+                y += hgt;
+                doc.setDrawColor(238, 231, 216); doc.line(M, y - 2.6, PW - M, y - 2.6);
+              });
+              y += 4;
+            });
+            room(14);
+            doc.setFont("helvetica", "normal"); doc.setFontSize(8);
+            doc.setTextColor(107, 94, 68);
+            doc.splitTextToSize("All 13 SBA houses and constellations are used, including Ophiuchus. Constellations are the actual sky positions and may include constellations outside the 13 SBA signs." +
+              (anyMissing ? " Values shown as — are not available for this birth information." : ""), CW)
+              .forEach(function (ln) { doc.text(ln, M, y); y += 3.4; });
+            return { doc: doc, filename: safeFile(info.name, info.birth) };
+          });
+        });
+      }
+
+      function status(msg) { var s = document.querySelector("[data-mc-status]"); if (s) s.textContent = msg || ""; }
+
+      function savePdf(root) {
+        status("Preparing PDF…");
+        makePdf(root).then(function (out) {
+          var blob = out.doc.output("blob");
+          var file = null;
+          try { file = new File([blob], out.filename, { type: "application/pdf" }); } catch (e) {}
+          // iPhone: the share sheet offers "Save to Files".
+          if (file && navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+            status("");
+            navigator.share({ files: [file], title: out.filename }).catch(function (err) {
+              if (err && err.name === "AbortError") return;      // user cancelled
+              download(blob, out.filename);                      // fallback
+            });
+            return;
+          }
+          download(blob, out.filename);                          // download fallback
+        }).catch(function (err) {
+          status("");
+          window.alert("Couldn't create the PDF.\n\n" + (err && err.message ? err.message : err) +
+            "\n\nYou can still use Print and choose “Save as PDF”.");
+        });
+      }
+      function download(blob, filename) {
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url; a.download = filename; a.rel = "noopener";
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 20000);
+        status("Saved: " + filename);
+        setTimeout(function () { status(""); }, 6000);
+      }
+
       document.addEventListener("click", function (e) {
         var open1 = e.target.closest && e.target.closest('[data-act="sba-mini-chart"]');
         if (open1) { e.preventDefault(); open(readingRoot(open1)); return; }
         var act = e.target.closest && e.target.closest("[data-mc]");
         if (!act) return;
-        if (act.getAttribute("data-mc") === "close") { close(); }
-        else if (act.getAttribute("data-mc") === "print") { window.print(); }
+        var what = act.getAttribute("data-mc");
+        if (what === "close") close();
+        else if (what === "print") window.print();
+        else if (what === "pdf") {
+          var host = document.getElementById("sbaMiniChart");
+          savePdf((host && host.__root) || document.body);
+        }
       });
 
       // Attach the button to any wheel that appears later (live render, a saved
