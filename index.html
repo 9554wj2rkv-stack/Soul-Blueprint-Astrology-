@@ -1262,6 +1262,15 @@
     .rd-ititle { font-size: 0.82rem; font-weight: 700; color: #6b5e44; margin-bottom: 0.2rem; }
     .rd-id { font-size: 0.72rem; color: #a99f8c; }
 
+    /* Entry House correction / audit notes */
+    .eh-note { font-size: 0.9rem; line-height: 1.55; color: #2c2820; background: #f4efe6;
+      border: 1px solid #ded7cb; border-left: 4px solid #c9a24a; border-radius: 8px;
+      padding: 0.6rem 0.8rem; margin: 0.5rem 0; }
+    .eh-note.eh-fix { background: #fdf8ec; border-left-color: #b07d2a; }
+    .eh-note.eh-bad { background: #fff4f2; border-left-color: #c0392b; color: #2c2820; }
+    .eh-note em { color: #6b5e44; }
+    .eh-audit-row { margin-top: 0.8rem; }
+
     /* ── Mini Chart — client-facing A4 print preview ───────────────────────── */
     .sba-mini-btn { font-weight: 600; }
     #sbaMiniChart { position: fixed; inset: 0; z-index: 9000; background: #f4f1ea; overflow-y: auto; overflow-x: hidden;
@@ -1653,6 +1662,10 @@
     <div class="prac-section">
       <div class="prac-section-head">Client Directory</div>
       <div id="clientList" class="client-list"></div>
+      <div class="eh-audit-row">
+        <button class="btn-prac" id="btnEhAudit" type="button">Check Entry House in saved readings</button>
+        <div id="ehAuditResult"></div>
+      </div>
     </div>
 
     <div class="prac-section backup-row">
@@ -1691,6 +1704,8 @@
     <div class="prac-actions-row" id="sessionActions"></div>
     <div class="session-meta" id="sessionMeta"></div>
     <div class="section-divider"></div>
+    <!-- Derived Entry House, recalculated from the stored birth data on open -->
+    <div id="sessionEntryHouse"></div>
     <!-- Saved generated Soul Blueprint reading (if one was saved with the session) -->
     <div id="sessionReading"></div>
     <div class="section-divider"></div>
@@ -2519,6 +2534,73 @@
       }
       return lunarMonth;
     }
+
+    // ── SHARED ENTRY HOUSE SOURCE OF TRUTH ───────────────────────────────────
+    // Under SBA rules the birth lunar month number IS the lifelong Entry House
+    // number (1–13). This resolves the SBA year exactly as the SBA Calendar does:
+    // a birth BEFORE the year-start New Moon of its Gregorian year belongs to the
+    // PREVIOUS SBA year. Both the calendar and the reading call this, so they can
+    // never disagree. It NEVER silently returns House 1 — if the calculation
+    // fails, or an unknown birth time makes a month boundary ambiguous, it
+    // returns { ok:false, reason }.
+    function sbaEntryFor(instant, opts) {
+      opts = opts || {};
+      try {
+        if (!(instant instanceof Date) || isNaN(instant.getTime()))
+          return { ok: false, reason: "No valid birth date/time was available." };
+        let Y = instant.getUTCFullYear();
+        let start = sbaYearStartInstant(Y);
+        if (instant < start) {                       // before this year's New Year → previous SBA year
+          Y = Y - 1;
+          start = sbaYearStartInstant(Y);
+        }
+        let nextStart = sbaYearStartInstant(Y + 1);
+        if (instant >= nextStart) {                  // safety: never land past the year end
+          Y = Y + 1;
+          start = nextStart;
+          nextStart = sbaYearStartInstant(Y + 1);
+        }
+        const monthStarts = sbaMonthNewMoons(start, nextStart);
+        const monthsInYear = monthStarts.length;     // 12 or 13
+        const month = sbaLunarMonthFor(instant, start);
+        if (!(month >= 1 && month <= monthsInYear))
+          return { ok: false, reason: "Computed month " + month + " falls outside the " + monthsInYear +
+            "-month SBA year " + Y + "." };
+        // With an unknown birth time, a month boundary landing on the birth DATE
+        // makes the month (and therefore the Entry House) genuinely ambiguous.
+        if (opts.timeUnknown) {
+          const d0 = Date.UTC(instant.getUTCFullYear(), instant.getUTCMonth(), instant.getUTCDate(), 0, 0, 0);
+          const d1 = d0 + 86400000;
+          const crosses = monthStarts.some(s => s.getTime() > d0 && s.getTime() < d1);
+          if (crosses) return { ok: false, ambiguous: true, sbaYear: Y, monthsInYear,
+            reason: "A new lunar month begins on this birth date and the birth time is unknown, so the Entry House cannot be determined." };
+        }
+        return { ok: true, sbaYear: Y, sbaYearStart: start, lunarMonth: month,
+                 monthsInYear: monthsInYear, entryHouse: month };
+      } catch (e) {
+        return { ok: false, reason: (e && e.message) ? e.message : String(e) };
+      }
+    }
+
+    // Exposed so the saved/imported-reading code (a different script block) can
+    // recalculate Entry House from stored birth data using this same source.
+    window.SBAEntryHouse = function (birthDate, birthTime, tzOffset, timeUnknown) {
+      try {
+        if (!birthDate) return { ok: false, reason: "No birth date stored for this reading." };
+        const [y, m, d] = String(birthDate).split("-").map(Number);
+        const t = String(birthTime || "12:00").split(":").map(Number);
+        const hh = isNaN(t[0]) ? 12 : t[0], mm = isNaN(t[1]) ? 0 : t[1];
+        const tz = Number(tzOffset) || 0;
+        if (!y || !m || !d) return { ok: false, reason: "Stored birth date could not be read." };
+        const utc = new Date(Date.UTC(y, m - 1, d, hh, mm) - tz * 3600 * 1000);
+        const r = sbaEntryFor(utc, { timeUnknown: !!timeUnknown });
+        return r.ok
+          ? { ok: true, sbaYear: r.sbaYear, lunarMonth: r.lunarMonth, monthsInYear: r.monthsInYear, entryHouse: r.entryHouse }
+          : { ok: false, reason: r.reason, ambiguous: !!r.ambiguous };
+      } catch (e) {
+        return { ok: false, reason: (e && e.message) ? e.message : String(e) };
+      }
+    };
 
     // ═══════════════════════════════════════════════════════════════════════════
     //  SBA CALENDAR UTILITY  (date DISPLAY of the shared time-house system above)
@@ -3415,7 +3497,7 @@
 
     // ─── Main calculation ──────────────────────────────────────────────────────
 
-    function calculateSBA(birthDate, birthTime, tzOffset, latitude, longitude) {
+    function calculateSBA(birthDate, birthTime, tzOffset, latitude, longitude, timeUnknown) {
       const [year, month, day] = birthDate.split("-").map(Number);
       const [hour, minute] = birthTime.split(":").map(Number);
 
@@ -3652,21 +3734,15 @@
         vertexPoint,
       ];
 
-      // ── SBA Year ───────────────────────────────────────────────────────────────
-      const marchEquinoxSearch = Astronomy.SearchSunLongitude(
-        0,
-        new Date(Date.UTC(year - 1, 11, 1)),
-        400
-      );
-      if (!marchEquinoxSearch) throw new Error("Could not find March equinox for the birth year.");
-
-      const firstNewMoon = Astronomy.SearchMoonPhase(0, marchEquinoxSearch.date, 35);
-      if (!firstNewMoon) throw new Error("Could not find first new moon after March equinox.");
-
-      const sbaYearStart = firstNewMoon.date;
-      // Uses the shared source-of-truth function (same algorithm as before) so the
-      // reading and the SBA Calendar can never disagree on the time-house.
-      const lunarMonth = sbaLunarMonthFor(utcDate, sbaYearStart);
+      // ── SBA Year / lunar month / Entry House ─────────────────────────────────
+      // Single shared source of truth with the SBA Calendar. Critically this
+      // rolls a birth that falls BEFORE its Gregorian year's New Year back into
+      // the previous SBA year, which the old inline code did not do — that was
+      // why 28 Feb 1972 read Month 1 here but Month 12 in the calendar.
+      const entry = sbaEntryFor(utcDate, { timeUnknown: !!timeUnknown });
+      const sbaYearResolved = entry.ok ? entry.sbaYear : year;
+      const sbaYearStart = entry.ok ? entry.sbaYearStart : null;
+      const lunarMonth = entry.ok ? entry.lunarMonth : null;
 
       // ── Element balance across the 10 main bodies (metadata only) ────────────
       const elementBalance = { Fire: 0, Earth: 0, Air: 0, Water: 0 };
@@ -3683,9 +3759,13 @@
       };
 
       return {
-        sbaYear: year,
-        sbaYearStart: formatDateShort(sbaYearStart),
+        sbaYear: sbaYearResolved,
+        sbaYearStart: sbaYearStart ? formatDateShort(sbaYearStart) : "—",
         sbaLunarMonth: lunarMonth,
+        sbaMonthsInYear: entry.ok ? entry.monthsInYear : null,
+        entryHouse: entry.ok ? entry.entryHouse : null,
+        entryHouseAvailable: !!entry.ok,
+        entryHouseReason: entry.ok ? "" : (entry.reason || "Entry House could not be calculated."),
         planets,
         angles,
         additionalPoints,
@@ -4289,7 +4369,7 @@
           //    if available, else an INTERNAL noon (calculation support only,
           //    never presented as the birth time), purely for slow bodies.
           const timeForCalc = (birthTimeMode !== "unknown" && form.birthTime.value) ? form.birthTime.value : "12:00";
-          const coreResult = calculateSBA(dateStr, timeForCalc, tzNum, lat, lon);
+          const coreResult = calculateSBA(dateStr, timeForCalc, tzNum, lat, lon, birthTimeMode === "unknown");
           await applyJplChiron(coreResult);
           const stability = scanDaySignStability(dateStr, tzNum, lat, lon);
           const birthLabel = (birthTimeMode === "unknown")
@@ -4474,11 +4554,17 @@
       var entryHouseBlock =
         '<div class="conf-banner conf-limited" style="background:#f4efe6;">' +
         '<span class="conf-title">Entry House — date-based from SBA New Year cycle, not birth time</span>' +
-        '<div style="display:grid;grid-template-columns:1fr auto;gap:0.3rem 1rem;font-size:0.88rem;margin-top:0.3rem;">' +
-        '<span>SBA Year</span><strong>' + esc(result.sbaYear) + '</strong>' +
-        '<span>Year Start (New Moon after March Equinox)</span><strong>' + esc(result.sbaYearStart) + '</strong>' +
-        '<span>SBA Lunar Month (Time-House)</span><strong>' + esc(result.sbaLunarMonth) + '</strong>' +
-        '</div></div>';
+        (result.entryHouseAvailable
+          ? '<div style="display:grid;grid-template-columns:1fr auto;gap:0.3rem 1rem;font-size:0.88rem;margin-top:0.3rem;">' +
+            '<span>SBA Year</span><strong>' + esc(result.sbaYear) + '</strong>' +
+            '<span>Year Start (New Moon after March Equinox)</span><strong>' + esc(result.sbaYearStart) + '</strong>' +
+            '<span>SBA Lunar Month (Time-House)</span><strong>' + esc(result.sbaLunarMonth) +
+              (result.sbaMonthsInYear ? ' of ' + esc(result.sbaMonthsInYear) : '') + '</strong>' +
+            '<span>Entry House (lifelong)</span><strong>' + esc(result.entryHouse) + '</strong>' +
+            '</div>'
+          : '<div style="margin-top:0.3rem;font-size:0.88rem;color:#8b2020;">' +
+            '<strong>Entry House unavailable.</strong> ' + esc(result.entryHouseReason) + '</div>') +
+        '</div>';
 
       var html =
         '<div class="core-profile">' +
@@ -4560,8 +4646,16 @@
           </div>
           <div class="sba-item">
             <span class="sba-label">SBA Lunar Month (Time-House)</span>
-            <span class="sba-value highlight">${result.sbaLunarMonth}</span>
+            <span class="sba-value highlight">${result.entryHouseAvailable ? result.sbaLunarMonth + (result.sbaMonthsInYear ? ' of ' + result.sbaMonthsInYear : '') : '—'}</span>
           </div>
+          <div class="sba-item">
+            <span class="sba-label">Entry House (lifelong)</span>
+            <span class="sba-value highlight">${result.entryHouseAvailable ? result.entryHouse : 'unavailable'}</span>
+          </div>
+          ${result.entryHouseAvailable ? '' : `<div class="sba-item" style="grid-column:1/-1">
+            <span class="sba-label" style="color:#8b2020">Entry House unavailable</span>
+            <span class="sba-value" style="font-size:0.85rem">${esc(result.entryHouseReason)}</span>
+          </div>`}
         </div>
 
         ${result.elementBalance ? `
@@ -5805,6 +5899,95 @@
         return html;
       }
 
+      // ── Entry House: recalculate derived value for a saved/imported reading ──
+      // Reads what the stored snapshot shows, recalculates from the stored birth
+      // data via the shared calendar source, and reports any difference. The
+      // stored snapshot and all notes/edits are left exactly as they were.
+      function storedEntryHouseFrom(html) {
+        if (!html) return null;
+        var d = document.createElement("div");
+        d.innerHTML = html;
+        var labels = d.querySelectorAll(".sba-label, .conf-banner span, td, span");
+        for (var i = 0; i < labels.length; i++) {
+          var t = (labels[i].textContent || "").trim().toLowerCase();
+          if (t.indexOf("entry house (lifelong)") !== -1 || t.indexOf("sba lunar month") !== -1) {
+            var v = labels[i].nextElementSibling;
+            var raw = v ? (v.textContent || "").trim() : "";
+            var m = raw.match(/\d+/);
+            if (m) return parseInt(m[0], 10);
+          }
+        }
+        return null;
+      }
+      function entryHouseFor(session) {
+        var inp = (session && session.input) || {};
+        if (!window.SBAEntryHouse) return { ok: false, reason: "The chart engine is still loading. Reopen this reading in a moment." };
+        var unknown = String(inp.birthTimeMode || inp.timeMode || "").toLowerCase() === "unknown" || !inp.birthTime;
+        return window.SBAEntryHouse(inp.birthDate, inp.birthTime || "12:00", inp.tzOffset, unknown);
+      }
+      function refreshSessionEntryHouse(s) {
+        var host = $("sessionEntryHouse"); if (!host) return;
+        var calc = entryHouseFor(s);
+        var stored = storedEntryHouseFrom(s && s.snapshotHTML);
+        if (!calc.ok) {
+          host.setAttribute("data-eh", ""); host.setAttribute("data-eh-reason", calc.reason || "");
+          host.innerHTML = '<div class="eh-note eh-bad"><strong>Entry House unavailable.</strong> ' + esc(calc.reason) + '</div>';
+          return;
+        }
+        host.setAttribute("data-eh", String(calc.entryHouse));
+        host.setAttribute("data-eh-reason", "");
+        var differs = (stored != null && stored !== calc.entryHouse);
+        host.innerHTML = '<div class="eh-note' + (differs ? ' eh-fix' : '') + '">' +
+          '<strong>Entry House ' + esc(calc.entryHouse) + '</strong> — SBA Year ' + esc(calc.sbaYear) +
+          ', lunar month ' + esc(calc.lunarMonth) + ' of ' + esc(calc.monthsInYear) + '.' +
+          (differs ? ' <em>Corrected — this saved reading displays ' + esc(stored) +
+             '. Recalculated from the stored birth data; the chart, notes and placements are unchanged.</em>' : '') +
+          '</div>';
+      }
+
+      // Audit every saved/imported reading: stored vs recalculated Entry House.
+      function auditEntryHouses() {
+        var out = { total: 0, ok: 0, differ: [], unavailable: [] };
+        var ST = window.SBAStore; if (!ST || !ST.getClients) return out;
+        (ST.getClients() || []).forEach(function (c) {
+          (c.sessions || []).forEach(function (s) {
+            out.total++;
+            var calc = entryHouseFor(s);
+            var stored = storedEntryHouseFrom(s.snapshotHTML);
+            if (!calc.ok) { out.unavailable.push({ client: c.name, date: s.consultationDate, reason: calc.reason }); return; }
+            if (stored != null && stored !== calc.entryHouse)
+              out.differ.push({ client: c.name, date: s.consultationDate, stored: stored, corrected: calc.entryHouse, sbaYear: calc.sbaYear });
+            else out.ok++;
+          });
+        });
+        return out;
+      }
+      window.SBAAuditEntryHouses = auditEntryHouses;
+      window.SBARefreshEntryHouse = refreshSessionEntryHouse;
+      function renderEntryHouseAudit() {
+        var host = $("ehAuditResult"); if (!host) return;
+        host.innerHTML = '<div class="eh-note">Checking saved readings…</div>';
+        setTimeout(function () {
+          var a;
+          try { a = auditEntryHouses(); }
+          catch (e) { host.innerHTML = '<div class="eh-note eh-bad">Audit failed: ' + esc(e.message || e) + '</div>'; return; }
+          var h = '<div class="eh-note"><strong>' + a.total + ' saved reading' + (a.total === 1 ? '' : 's') + ' checked.</strong> ' +
+            a.ok + ' already correct, ' + a.differ.length + ' need review, ' + a.unavailable.length + ' unavailable.</div>';
+          if (a.differ.length) {
+            h += '<div class="eh-note eh-fix"><strong>Entry House differs (review these):</strong>' +
+              a.differ.map(function (r) {
+                return '<div>' + esc(r.client) + ' · ' + esc(r.date || '') + ' — stored <b>' + esc(r.stored) +
+                  '</b>, corrected <b>' + esc(r.corrected) + '</b> (SBA Year ' + esc(r.sbaYear) + ')</div>';
+              }).join("") + '</div>';
+          }
+          if (a.unavailable.length) {
+            h += '<div class="eh-note eh-bad"><strong>Entry House unavailable:</strong>' +
+              a.unavailable.map(function (r) { return '<div>' + esc(r.client) + ' · ' + esc(r.date || '') + ' — ' + esc(r.reason) + '</div>'; }).join("") + '</div>';
+          }
+          host.innerHTML = h;
+        }, 30);
+      }
+
       function refreshPanelStatuses() {
         if ($("interpPanel") && !$("interpPanel").hidden) renderPanel();
       }
@@ -6118,6 +6301,7 @@
         });
 
         if ($("btnGenReading")) $("btnGenReading").addEventListener("click", renderReadingDraft);
+        if ($("btnEhAudit")) $("btnEhAudit").addEventListener("click", renderEntryHouseAudit);
         $("interpClose").addEventListener("click", closeCard);
         $("interpEdit").addEventListener("click", startEdit);
         $("interpSave").addEventListener("click", saveEdit);
@@ -7533,6 +7717,11 @@
           // Re-activate the rotatable reference ring on this saved chart (if present).
           try { if (window.SBAWireOuterRing) window.SBAWireOuterRing($("sessionSnapshot")); } catch (e) {}
         });
+
+        // Refresh the DERIVED Entry House from the stored birth data, using the
+        // shared calendar calculation. The stored snapshot, birth data, notes and
+        // edits are never rewritten — only the derived value is corrected on screen.
+        sstep("entry-house", function () { if (window.SBARefreshEntryHouse) window.SBARefreshEntryHouse(s); });
 
         showScreen("session");
       }
@@ -10254,10 +10443,9 @@
          reading is currently displayed — never from a recalculation.
        · The placement table is read from the reading's own tables, so rotating
          the outer ring can never alter it.
-       · Entry House is deliberately NOT exported: for births before the first
-         New Moon after the March equinox (e.g. 28 Feb 1972) the displayed SBA
-         year starts after the birth, so the Entry House figure is unreliable
-         until that methodology is settled. Nothing wrong is printed for a client.
+       · Entry House IS exported, taken from the shared calendar calculation
+         (corrected on open for saved readings). When it cannot be determined it
+         prints as unavailable with the reason - never a silent House 1.
        ═══════════════════════════════════════════════════════════════════════ */
     (function () {
       "use strict";
@@ -10347,6 +10535,29 @@
         return groups;
       }
 
+      // Entry House for the export. For a saved/imported reading this is the
+      // value recalculated on open (not whatever the old snapshot shows); for a
+      // live reading it is read from the rendered chart.
+      function entryHouseInfo(root) {
+        var sess = document.getElementById("sessionEntryHouse");
+        if (sess && sess.hasAttribute("data-eh") && (sess.contains(root) || (root && root.closest && root.closest("#screenSession")))) {
+          var v = sess.getAttribute("data-eh");
+          if (v) return { available: true, house: v };
+          return { available: false, reason: sess.getAttribute("data-eh-reason") || "Entry House could not be determined." };
+        }
+        var items = qa(".sba-item, .conf-banner span, span", root);
+        for (var i = 0; i < items.length; i++) {
+          var t = txt(items[i]).toLowerCase();
+          if (t.indexOf("entry house (lifelong)") !== -1) {
+            var nx = items[i].nextElementSibling, raw = nx ? txt(nx) : "";
+            var m = raw.match(/\d+/);
+            if (m) return { available: true, house: m[0] };
+            if (raw) return { available: false, reason: raw };
+          }
+        }
+        return null;
+      }
+
       function findRow(groups, name) {
         for (var g = 0; g < groups.length; g++)
           for (var r = 0; r < groups[g].rows.length; r++)
@@ -10373,6 +10584,16 @@
       function build(root) {
         var info = clientInfo(root), themes = houseThemes(root),
             groups = placements(root), wheel = wheelClone(root);
+        var ehInfo = entryHouseInfo(root);
+        function ehRow() {
+          if (!ehInfo) return "";
+          return '<div class="mc-key-row"><span class="mc-k-body">Entry House</span>' +
+            (ehInfo.available
+              ? '<span>House ' + esc(ehInfo.house) + '</span>' +
+                ((themes[ehInfo.house]) ? '<span class="mc-k-theme">' + esc(themes[ehInfo.house]) + '</span>' : '')
+              : '<span>Unavailable</span><span class="mc-k-theme">' + esc(ehInfo.reason || "") + '</span>') +
+            '</div>';
+        }
         function keyRow(label, name) {
           var r = findRow(groups, name);
           if (!r) return "";
@@ -10388,7 +10609,7 @@
           (wheel.ringVisible
             ? '<p class="mc-ringnote">The outer ring is shown as a comparison ring — a visual overlay only. It does not change any placement.</p>'
             : '') +
-          '<div class="mc-key">' + keyRow("Moon", "moon") + keyRow("Sun", "sun") + '</div></section>';
+          '<div class="mc-key">' + keyRow("Moon", "moon") + keyRow("Sun", "sun") + ehRow() + '</div></section>';
 
         var anyMissing = false;
         var tables = groups.map(function (g) {
@@ -10545,10 +10766,25 @@
               doc.setFont("helvetica", "bold"); doc.setFontSize(11.5);
               doc.text(nm.charAt(0).toUpperCase() + nm.slice(1), M, y);
               doc.setFont("helvetica", "normal");
-              doc.text(r.con + "  ·  House " + r.house, M + 22, y);
-              if (theme) { doc.setFontSize(9.5); doc.setTextColor(90, 78, 60); doc.text(theme, M + 22, y + 4.4); doc.setTextColor(0, 0, 0); }
+              doc.text(r.con + "  ·  House " + r.house, M + 27, y);
+              if (theme) { doc.setFontSize(9.5); doc.setTextColor(90, 78, 60); doc.text(theme, M + 27, y + 4.4); doc.setTextColor(0, 0, 0); }
               y += theme ? 10 : 6.5;
             });
+            var ehP = entryHouseInfo(root);
+            if (ehP) {
+              doc.setFont("helvetica", "bold"); doc.setFontSize(11.5);
+              doc.text("Entry House", M, y);
+              doc.setFont("helvetica", "normal");
+              if (ehP.available) {
+                doc.text("House " + ehP.house, M + 27, y);
+                var th = themes[ehP.house];
+                if (th) { doc.setFontSize(9.5); doc.setTextColor(90, 78, 60); doc.text(th, M + 27, y + 4.4); doc.setTextColor(0, 0, 0); y += 4.4; }
+              } else {
+                doc.setFontSize(9.5);
+                doc.splitTextToSize("Unavailable - " + (ehP.reason || ""), CW - 27).forEach(function (ln, i) { doc.text(ln, M + 27, y + i * 4); });
+              }
+              y += 6.5;
+            }
 
             // ── Placements (auto-paginated so nothing is cut off) ──
             doc.addPage(); y = M;
@@ -10769,7 +11005,11 @@
         // month (methodology decision). Number currently equals the birth lunar
         // month (the only source defined in code); its meaning is sourced from the
         // house card, never made identical to the lunar-month interpretation.
-        var ehNum = (result.sbaLunarMonth != null) ? result.sbaLunarMonth : null;
+        // Uses the shared Entry House value; null when it could not be determined,
+        // so the engine never falls back to House 1.
+        var ehNum = (result.entryHouseAvailable === false) ? null
+                  : (result.entryHouse != null ? result.entryHouse
+                  : (result.sbaLunarMonth != null ? result.sbaLunarMonth : null));
         var ehId = ehNum != null ? ("house:" + ehNum) : null;
         var ehCard = (ehId && lib.getCard) ? lib.getCard(ehId) : null;
 
